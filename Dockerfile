@@ -10,6 +10,7 @@ COPY HospitalCare.Domain/HospitalCare.Domain.csproj HospitalCare.Domain/
 COPY HospitalCare.Infrastructure/HospitalCare.Infrastructure.csproj HospitalCare.Infrastructure/
 COPY tests/HospitalCare.API.Tests/HospitalCare.API.Tests.csproj tests/HospitalCare.API.Tests/
 COPY tests/HospitalCare.Application.Tests/HospitalCare.Application.Tests.csproj tests/HospitalCare.Application.Tests/
+COPY tests/HospitalCare.SqlServer.Tests/HospitalCare.SqlServer.Tests.csproj tests/HospitalCare.SqlServer.Tests/
 RUN dotnet restore HospitalCare.slnx
 
 COPY . .
