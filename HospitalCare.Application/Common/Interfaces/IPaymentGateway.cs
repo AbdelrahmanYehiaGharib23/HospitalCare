@@ -8,7 +8,11 @@ public interface IPaymentGateway
         PaymentCheckoutRequest request,
         CancellationToken cancellationToken = default);
 
-    Task RefundAsync(
+    Task<PaymentRefundProviderStatus> GetRefundStatusAsync(
+        PaymentRefundRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<PaymentRefundSubmissionState> RefundAsync(
         PaymentRefundRequest request,
         CancellationToken cancellationToken = default);
 

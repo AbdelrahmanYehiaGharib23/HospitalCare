@@ -50,12 +50,21 @@ public sealed class FakePaymentGateway : IPaymentGateway
                 checkoutUrl.ToString()));
     }
 
-    public Task RefundAsync(
+    public Task<PaymentRefundProviderStatus> GetRefundStatusAsync(
         PaymentRefundRequest request,
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return Task.CompletedTask;
+        return Task.FromResult(new PaymentRefundProviderStatus(
+            PaymentRefundProviderState.NotRefunded));
+    }
+
+    public Task<PaymentRefundSubmissionState> RefundAsync(
+        PaymentRefundRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Task.FromResult(PaymentRefundSubmissionState.Succeeded);
     }
 
     public bool VerifyWebhook(string payload, string signature)

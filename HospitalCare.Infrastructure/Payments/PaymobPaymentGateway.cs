@@ -16,6 +16,8 @@ public sealed class PaymobPaymentGateway : IPaymentGateway
     private const string Currency = "EGP";
     private const string CreateIntentionPath = "v1/intention/";
     private const string RefundPath = "api/acceptance/void_refund/refund";
+    private const string AuthTokenPath = "api/auth/tokens";
+    private const string TransactionInquiryPath = "api/acceptance/transactions/";
     private const string CheckoutPath = "unifiedcheckout/";
 
     private static readonly string[] HmacFieldPaths =
@@ -142,7 +144,127 @@ public sealed class PaymobPaymentGateway : IPaymentGateway
             checkoutUri.ToString());
     }
 
-    public async Task RefundAsync(
+    public async Task<PaymentRefundProviderStatus> GetRefundStatusAsync(
+        PaymentRefundRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (!request.ProviderTransactionId.HasValue)
+        {
+            throw new InvalidOperationException(
+                "The Paymob transaction ID is required to reconcile a refund.");
+        }
+
+        using var tokenRequest = new HttpRequestMessage(
+            HttpMethod.Post,
+            AuthTokenPath)
+        {
+            Content = JsonContent.Create(new AuthenticationRequest(_options.ApiKey))
+        };
+        using var tokenResponse = await _httpClient.SendAsync(
+            tokenRequest,
+            cancellationToken);
+        tokenResponse.EnsureSuccessStatusCode();
+
+        await using var tokenStream = await tokenResponse.Content.ReadAsStreamAsync(
+            cancellationToken);
+        using var tokenDocument = await JsonDocument.ParseAsync(
+            tokenStream,
+            cancellationToken: cancellationToken);
+        if (!TryGetProperty(tokenDocument.RootElement, "token", out var tokenElement) ||
+            tokenElement.ValueKind != JsonValueKind.String ||
+            string.IsNullOrWhiteSpace(tokenElement.GetString()))
+        {
+            return new PaymentRefundProviderStatus(
+                PaymentRefundProviderState.Unknown);
+        }
+
+        var transactionId = request.ProviderTransactionId.Value
+            .ToString(CultureInfo.InvariantCulture);
+        using var inquiryRequest = new HttpRequestMessage(
+            HttpMethod.Get,
+            TransactionInquiryPath + transactionId);
+        inquiryRequest.Headers.Authorization = new AuthenticationHeaderValue(
+            "Bearer",
+            tokenElement.GetString());
+        using var inquiryResponse = await _httpClient.SendAsync(
+            inquiryRequest,
+            cancellationToken);
+        inquiryResponse.EnsureSuccessStatusCode();
+
+        await using var inquiryStream = await inquiryResponse.Content.ReadAsStreamAsync(
+            cancellationToken);
+        using var inquiryDocument = await JsonDocument.ParseAsync(
+            inquiryStream,
+            cancellationToken: cancellationToken);
+        var transaction = inquiryDocument.RootElement;
+        if (!TryGetProperty(transaction, "id", out var idElement) ||
+            !TryGetInt64(idElement, out var returnedTransactionId) ||
+            returnedTransactionId != request.ProviderTransactionId.Value ||
+            !TryGetProperty(transaction, "success", out var successElement) ||
+            successElement.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+            !TryGetProperty(transaction, "pending", out var pendingElement) ||
+            pendingElement.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+            !TryGetProperty(transaction, "is_refunded", out var refundedElement) ||
+            refundedElement.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+            !TryGetProperty(transaction, "amount_cents", out var amountElement) ||
+            !TryGetInt64(amountElement, out var transactionAmountCents) ||
+            transactionAmountCents != ToAmountCents(request.Amount) ||
+            !TryGetProperty(transaction, "currency", out var currencyElement) ||
+            currencyElement.ValueKind != JsonValueKind.String ||
+            !string.Equals(
+                currencyElement.GetString(),
+                request.Currency,
+                StringComparison.Ordinal))
+        {
+            return new PaymentRefundProviderStatus(
+                PaymentRefundProviderState.Unknown);
+        }
+
+        long refundedAmountCents = 0;
+        var hasRefundedAmount =
+            TryGetProperty(transaction, "refunded_amount_cents", out var refundedAmountElement) &&
+            TryGetInt64(refundedAmountElement, out refundedAmountCents);
+        if (!hasRefundedAmount &&
+            TryGetProperty(transaction, "refunded_amount_cents_int", out refundedAmountElement))
+        {
+            hasRefundedAmount = TryGetInt64(refundedAmountElement, out refundedAmountCents);
+        }
+
+        if (!hasRefundedAmount || refundedAmountCents < 0)
+        {
+            return new PaymentRefundProviderStatus(
+                PaymentRefundProviderState.Unknown);
+        }
+
+        var requestedAmountCents = ToAmountCents(request.Amount);
+        if (refundedAmountCents >= requestedAmountCents)
+        {
+            return new PaymentRefundProviderStatus(
+                PaymentRefundProviderState.Refunded,
+                refundedAmountCents);
+        }
+
+        if (pendingElement.GetBoolean())
+        {
+            return new PaymentRefundProviderStatus(
+                PaymentRefundProviderState.Pending,
+                refundedAmountCents);
+        }
+
+        if (!successElement.GetBoolean() ||
+            (refundedElement.GetBoolean() && refundedAmountCents == 0))
+        {
+            return new PaymentRefundProviderStatus(
+                PaymentRefundProviderState.Unknown,
+                refundedAmountCents);
+        }
+
+        return new PaymentRefundProviderStatus(
+            PaymentRefundProviderState.NotRefunded,
+            refundedAmountCents);
+    }
+
+    public async Task<PaymentRefundSubmissionState> RefundAsync(
         PaymentRefundRequest request,
         CancellationToken cancellationToken = default)
     {
@@ -169,6 +291,28 @@ public sealed class PaymobPaymentGateway : IPaymentGateway
             refund,
             cancellationToken);
         response.EnsureSuccessStatusCode();
+
+        await using var responseStream = await response.Content.ReadAsStreamAsync(
+            cancellationToken);
+        using var responseDocument = await JsonDocument.ParseAsync(
+            responseStream,
+            cancellationToken: cancellationToken);
+        if (!TryGetProperty(responseDocument.RootElement, "success", out var successElement) ||
+            successElement.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+            !TryGetProperty(responseDocument.RootElement, "pending", out var pendingElement) ||
+            pendingElement.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            return PaymentRefundSubmissionState.Unknown;
+        }
+
+        if (!successElement.GetBoolean())
+        {
+            return PaymentRefundSubmissionState.Failed;
+        }
+
+        return pendingElement.GetBoolean()
+            ? PaymentRefundSubmissionState.Pending
+            : PaymentRefundSubmissionState.Succeeded;
     }
 
     public bool VerifyWebhook(string payload, string signature)
@@ -291,13 +435,14 @@ public sealed class PaymobPaymentGateway : IPaymentGateway
     private static void ValidateOptions(PaymobPaymentGatewayOptions options)
     {
         if (string.IsNullOrWhiteSpace(options.SecretKey) ||
+            string.IsNullOrWhiteSpace(options.ApiKey) ||
             string.IsNullOrWhiteSpace(options.PublicKey) ||
             string.IsNullOrWhiteSpace(options.HmacSecret) ||
             options.IntegrationId <= 0 ||
             !string.Equals(options.Currency, Currency, StringComparison.Ordinal))
         {
             throw new InvalidOperationException(
-                "Paymob keys, integration ID, and EGP currency must be configured.");
+                "Paymob secret, API, public, and HMAC keys, integration ID, and EGP currency must be configured.");
         }
 
         if (!Uri.TryCreate(
@@ -325,6 +470,28 @@ public sealed class PaymobPaymentGateway : IPaymentGateway
         }
 
         return decimal.ToInt32(cents);
+    }
+
+    private static bool TryGetInt64(JsonElement element, out long value)
+    {
+        if (element.ValueKind == JsonValueKind.Number &&
+            element.TryGetInt64(out value))
+        {
+            return true;
+        }
+
+        if (element.ValueKind == JsonValueKind.String &&
+            long.TryParse(
+                element.GetString(),
+                NumberStyles.Integer,
+                CultureInfo.InvariantCulture,
+                out value))
+        {
+            return true;
+        }
+
+        value = 0;
+        return false;
     }
 
     private static (string FirstName, string? LastName) SplitName(string name)
@@ -418,4 +585,7 @@ public sealed class PaymobPaymentGateway : IPaymentGateway
     private sealed record RefundRequest(
         [property: JsonPropertyName("transaction_id")] long TransactionId,
         [property: JsonPropertyName("amount_cents")] int AmountCents);
+
+    private sealed record AuthenticationRequest(
+        [property: JsonPropertyName("api_key")] string ApiKey);
 }

@@ -139,11 +139,15 @@ public sealed class PaymobPaymentGatewayTests
             (request, _) =>
             {
                 sentRequest = request;
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        "{\"success\":true,\"pending\":false}")
+                });
             }));
         var gateway = CreateGateway(client);
 
-        await gateway.RefundAsync(
+        var submission = await gateway.RefundAsync(
             new PaymentRefundRequest(
                 17,
                 "hospitalcare-payment-17",
@@ -152,6 +156,7 @@ public sealed class PaymobPaymentGatewayTests
                 987654),
             TestContext.Current.CancellationToken);
 
+        Assert.Equal(PaymentRefundSubmissionState.Succeeded, submission);
         Assert.NotNull(sentRequest);
         Assert.Equal(
             "https://accept.paymob.com/api/acceptance/void_refund/refund",
@@ -161,6 +166,79 @@ public sealed class PaymobPaymentGatewayTests
                 TestContext.Current.CancellationToken));
         Assert.Equal(987654, body.RootElement.GetProperty("transaction_id").GetInt64());
         Assert.Equal(12345, body.RootElement.GetProperty("amount_cents").GetInt32());
+    }
+
+    [Fact]
+    public async Task GetRefundStatusAsync_UsesInquiryApiAndReportsUnrefundedTransaction()
+    {
+        var requestedUrls = new List<string>();
+        using var client = new HttpClient(new StubHttpMessageHandler(
+            async (request, cancellationToken) =>
+            {
+                requestedUrls.Add(request.RequestUri!.ToString());
+                if (request.RequestUri.AbsolutePath == "/api/auth/tokens")
+                {
+                    using var authBody = JsonDocument.Parse(
+                        await request.Content!.ReadAsStringAsync(cancellationToken));
+                    Assert.Equal(
+                        "paymob-api-key",
+                        authBody.RootElement.GetProperty("api_key").GetString());
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("{\"token\":\"access-token\"}")
+                    };
+                }
+
+                Assert.Equal(HttpMethod.Get, request.Method);
+                Assert.Equal("Bearer", request.Headers.Authorization!.Scheme);
+                Assert.Equal("access-token", request.Headers.Authorization.Parameter);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        """{"id":987654,"amount_cents":12345,"currency":"EGP","success":true,"pending":false,"is_refunded":false,"refunded_amount_cents":0}""")
+                };
+            }));
+        var gateway = CreateGateway(client);
+
+        var status = await gateway.GetRefundStatusAsync(
+            new PaymentRefundRequest(
+                17,
+                "hospitalcare-payment-17",
+                123.45m,
+                "EGP",
+                987654),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(PaymentRefundProviderState.NotRefunded, status.State);
+        Assert.Equal(0, status.RefundedAmountCents);
+        Assert.Equal(
+            [
+                "https://accept.paymob.com/api/auth/tokens",
+                "https://accept.paymob.com/api/acceptance/transactions/987654"
+            ],
+            requestedUrls);
+    }
+
+    [Fact]
+    public async Task RefundAsync_ProviderReportsPending_DoesNotTreatItAsComplete()
+    {
+        using var client = new HttpClient(new StubHttpMessageHandler(
+            (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"success\":true,\"pending\":true}")
+            })));
+        var gateway = CreateGateway(client);
+
+        var submission = await gateway.RefundAsync(
+            new PaymentRefundRequest(
+                17,
+                "hospitalcare-payment-17",
+                123.45m,
+                "EGP",
+                987654),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(PaymentRefundSubmissionState.Pending, submission);
     }
 
     [Fact]
@@ -244,6 +322,7 @@ public sealed class PaymobPaymentGatewayTests
             {
                 BaseUrl = "https://accept.paymob.com",
                 SecretKey = "paymob-secret",
+                ApiKey = "paymob-api-key",
                 PublicKey = "pk_test_abc",
                 HmacSecret = HmacSecret,
                 IntegrationId = 456789,

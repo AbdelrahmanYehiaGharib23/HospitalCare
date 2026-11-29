@@ -18,6 +18,7 @@ internal class HospitalCareApiFactory : WebApplicationFactory<Program>
     private readonly SqliteConnection _connection = new("Data Source=:memory:");
     private readonly Dictionary<string, string?> _previousEnvironmentValues = new();
     private readonly TimeProvider? _timeProvider;
+    private readonly IPaymentGateway? _paymentGateway;
     private bool _disposed;
 
     public string LogDirectory { get; } = Path.Combine(
@@ -27,11 +28,15 @@ internal class HospitalCareApiFactory : WebApplicationFactory<Program>
 
     public bool PreserveLogFilesOnDispose { get; set; }
 
-    public HospitalCareApiFactory(TimeProvider? timeProvider = null)
+    public HospitalCareApiFactory(
+        TimeProvider? timeProvider = null,
+        IPaymentGateway? paymentGateway = null)
     {
         _timeProvider = timeProvider;
+        _paymentGateway = paymentGateway;
         Directory.CreateDirectory(LogDirectory);
         SetEnvironmentValue("ConnectionStrings__DefaultConnection", "Data Source=:memory:");
+        SetEnvironmentValue("PaymentGateway__Provider", "Fake");
         SetEnvironmentValue(
             "Jwt__SecretKey",
             "HospitalCare integration test signing key with enough length");
@@ -56,6 +61,12 @@ internal class HospitalCareApiFactory : WebApplicationFactory<Program>
             services.RemoveAll<IDbContextOptionsConfiguration<ApplicationDbContext>>();
             services.AddDbContext<ApplicationDbContext>(options =>
                 options.UseSqlite(_connection));
+
+            if (_paymentGateway is not null)
+            {
+                services.RemoveAll<IPaymentGateway>();
+                services.AddSingleton(_paymentGateway);
+            }
 
             services.RemoveAll<IDbInitializer>();
             services.AddScoped<IDbInitializer, EnsureCreatedDbInitializer>();

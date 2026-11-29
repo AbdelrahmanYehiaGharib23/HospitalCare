@@ -15,13 +15,14 @@ HospitalCare is a backend-only REST API for hospital departments, doctor schedul
 - Receptionist check-in and doctor/receptionist queue operations.
 - No-show handling with a five-minute call window, queue swaps, and repeat no-show penalties.
 - Payment gateway adapters for the local Fake provider and Paymob.
+- Automatic refund recovery with provider reconciliation and retry backoff.
 - EF Core migrations, role and appointment-type seeding, request validation, structured logging, and API rate limiting.
 
 HospitalCare is an API project; it does not include a patient-facing web or mobile UI.
 
 ## Architecture
 
-The solution contains four application projects and two test projects:
+The solution contains four application projects and three test projects:
 
 | Project | Responsibility |
 |---|---|
@@ -31,6 +32,7 @@ The solution contains four application projects and two test projects:
 | `HospitalCare.Infrastructure` | EF Core/SQL Server, Identity, JWT creation, repositories, unit of work, payment gateways, and background processing. |
 | `tests/HospitalCare.Application.Tests` | Domain rules, validators, capacity, and queue-estimation tests. |
 | `tests/HospitalCare.API.Tests` | API, authentication, authorization, booking, payment, and queue integration tests. |
+| `tests/HospitalCare.SqlServer.Tests` | SQL Server migration and Serializable transaction integration tests. |
 
 Application use cases depend on Domain. Infrastructure implements Application interfaces and uses Domain, while the API wires the layers together.
 
@@ -42,7 +44,7 @@ Application use cases depend on Domain. Infrastructure implements Application in
 - MediatR and FluentValidation
 - Serilog
 - OpenAPI and Swagger UI
-- xUnit v3, `WebApplicationFactory`, and SQLite in-memory integration-test storage
+- xUnit v3, `WebApplicationFactory`, SQLite in-memory API tests, and SQL Server integration tests
 - Docker Compose and GitHub Actions
 
 ## API overview
@@ -143,7 +145,7 @@ The login endpoint has an IP-based rate limit, and protected endpoints enforce t
 Select the provider with `PaymentGateway:Provider`:
 
 - **Fake** is intended for local/test flows. Its callback uses an HMAC signature over the raw request body.
-- **Paymob** uses the Paymob intention, transaction callback, and refund operations. Configure merchant credentials and a publicly reachable HTTPS callback URL before using it outside local development.
+- **Paymob** uses the Paymob intention, transaction callback, refund, and transaction inquiry operations. Configure merchant credentials, including the API key used for refund reconciliation, and a publicly reachable HTTPS callback URL before using it outside local development.
 
 The API validates provider callbacks before changing payment or appointment state. A browser redirect alone does not confirm payment.
 
@@ -155,7 +157,7 @@ Run the full test suite from the repository root:
 dotnet test HospitalCare.slnx
 ```
 
-API integration tests use `WebApplicationFactory` and SQLite in-memory storage, so they do not require a separate SQL Server instance. The GitHub Actions workflow restores, builds, runs both test projects, uploads test results, and builds the Docker image without pushing it.
+API integration tests use `WebApplicationFactory` and SQLite in-memory storage. The separate SQL Server test project applies migrations and checks Serializable transactions against SQL Server; it is skipped locally unless `SQLSERVER_TEST_CONNECTION_STRING` is set. GitHub Actions starts a SQL Server service, runs all three test projects, uploads results, and builds the Docker image without pushing it.
 
 ## Documentation
 

@@ -1,7 +1,6 @@
 using HospitalCare.Application.Common.Constants;
 using HospitalCare.Application.Common.Exceptions;
 using HospitalCare.Application.Common.Interfaces;
-using HospitalCare.Application.Common.Models;
 using HospitalCare.Application.Common.Services;
 using HospitalCare.Application.Features.Appointments.DTOs;
 using HospitalCare.Domain.Entities;
@@ -13,22 +12,20 @@ namespace HospitalCare.Application.Features.Appointments.Commands;
 public sealed class CancelAppointmentCommandHandler
     : IRequestHandler<CancelAppointmentCommand, CancelledAppointmentDto>
 {
-    private const string Currency = "EGP";
-
     private readonly IUnitOfWork _unitOfWork;
     private readonly ICurrentUserService _currentUserService;
-    private readonly IPaymentGateway _paymentGateway;
+    private readonly IPaymentRefundProcessor _refundProcessor;
     private readonly DoctorDeactivationService _doctorDeactivationService;
 
     public CancelAppointmentCommandHandler(
         IUnitOfWork unitOfWork,
         ICurrentUserService currentUserService,
-        IPaymentGateway paymentGateway,
+        IPaymentRefundProcessor refundProcessor,
         DoctorDeactivationService doctorDeactivationService)
     {
         _unitOfWork = unitOfWork;
         _currentUserService = currentUserService;
-        _paymentGateway = paymentGateway;
+        _refundProcessor = refundProcessor;
         _doctorDeactivationService = doctorDeactivationService;
     }
 
@@ -40,24 +37,11 @@ public sealed class CancelAppointmentCommandHandler
             token => CancelWithinTransactionAsync(request, token),
             cancellationToken);
 
-        if (cancellation.RefundRequest is not null)
+        if (cancellation.ShouldProcessRefund)
         {
-            await _paymentGateway.RefundAsync(
-                cancellation.RefundRequest,
+            await _refundProcessor.ProcessAsync(
+                cancellation.PaymentTransactionId,
                 cancellationToken);
-
-            var paymentTransaction = await _unitOfWork.PaymentTransactions
-                .GetByIdAsync(
-                    cancellation.PaymentTransactionId,
-                    cancellationToken);
-            if (paymentTransaction is null)
-            {
-                throw new NotFoundException(
-                    "Payment transaction was not found.");
-            }
-
-            paymentTransaction.Status = PaymentStatus.Refunded;
-            await _unitOfWork.SaveChangesAsync(cancellationToken);
         }
 
         var appointment = await _unitOfWork.Appointments.GetByIdAsync(
@@ -104,7 +88,6 @@ public sealed class CancelAppointmentCommandHandler
             throw new NotFoundException("Payment transaction was not found.");
         }
 
-        PaymentRefundRequest? refundRequest = null;
         if (appointment.Status == AppointmentStatus.Cancelled)
         {
             if (paymentTransaction.Status is not PaymentStatus.RefundPending and
@@ -116,7 +99,7 @@ public sealed class CancelAppointmentCommandHandler
 
             return new CancellationResult(
                 paymentTransaction.Id,
-                refundRequest);
+                paymentTransaction.Status == PaymentStatus.RefundPending);
         }
 
         if (paymentTransaction.Status != PaymentStatus.Succeeded)
@@ -143,7 +126,7 @@ public sealed class CancelAppointmentCommandHandler
 
         return new CancellationResult(
             paymentTransaction.Id,
-            CreateRefundRequest(paymentTransaction));
+            true);
     }
 
     private void EnsureCanCancel(Appointment appointment)
@@ -168,24 +151,7 @@ public sealed class CancelAppointmentCommandHandler
         }
     }
 
-    private static PaymentRefundRequest CreateRefundRequest(
-        PaymentTransaction paymentTransaction)
-    {
-        if (string.IsNullOrWhiteSpace(paymentTransaction.GatewayReference))
-        {
-            throw new BusinessRuleException(
-                "The payment transaction has no gateway reference.");
-        }
-
-        return new PaymentRefundRequest(
-            paymentTransaction.Id,
-            paymentTransaction.GatewayReference,
-            paymentTransaction.Amount,
-            Currency,
-            paymentTransaction.ProviderTransactionId);
-    }
-
     private sealed record CancellationResult(
         int PaymentTransactionId,
-        PaymentRefundRequest? RefundRequest);
+        bool ShouldProcessRefund);
 }

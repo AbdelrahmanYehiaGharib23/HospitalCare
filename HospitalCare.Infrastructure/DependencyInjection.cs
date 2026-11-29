@@ -34,6 +34,8 @@ namespace HospitalCare.Infrastructure
             services.AddSingleton<DoctorCapacityCalculator>();
             services.AddSingleton<QueueEstimator>();
             services.AddHostedService<NoShowProcessor>();
+            services.AddScoped<IPaymentRefundProcessor, PaymentRefundProcessor>();
+            services.AddHostedService<RefundRecoveryProcessor>();
 
             var paymentProvider = configuration["PaymentGateway:Provider"];
             if (string.Equals(

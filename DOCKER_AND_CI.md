@@ -30,7 +30,7 @@ In Swagger, register a patient with `POST /api/auth/register`, then log in with 
 }
 ```
 
-The local default payment provider is `Fake`; it avoids Paymob credentials and returns a non-routable demo checkout URL. To use Paymob, set `PAYMENT_GATEWAY_PROVIDER=Paymob` in `.env` and provide real Paymob secret, public, HMAC, integration ID, and public HTTPS notification URL values. Do not put real values in tracked files.
+The local default payment provider is `Fake`; it avoids Paymob credentials and returns a non-routable demo checkout URL. To use Paymob, set `PAYMENT_GATEWAY_PROVIDER=Paymob` in `.env` and provide real Paymob secret, API, public, HMAC, integration ID, and public HTTPS notification URL values. The API key is used to reconcile refunds through transaction inquiry. Do not put real values in tracked files.
 
 Stop the services with `docker compose down`. Add `-v` only when you also want to delete the named SQL Server data volume:
 
@@ -52,8 +52,15 @@ dotnet test tests/HospitalCare.Application.Tests/HospitalCare.Application.Tests.
 
 The test results are written under each test project's `TestResults` directory.
 
+The SQLite API suite is complemented by `HospitalCare.SqlServer.Tests`. It creates a temporary database, applies the real EF migrations, checks the refund recovery columns, and asserts that `UnitOfWork` opens a SQL Server transaction at Serializable isolation. Run it locally with a SQL Server instance available:
+
+```powershell
+$env:SQLSERVER_TEST_CONNECTION_STRING = "Server=localhost;Database=master;User Id=sa;Password=YOUR_LOCAL_SQLSERVER_PASSWORD;Encrypt=True;TrustServerCertificate=True"
+dotnet test tests/HospitalCare.SqlServer.Tests/HospitalCare.SqlServer.Tests.csproj -c Release --results-directory tests/HospitalCare.SqlServer.Tests/TestResults --report-xunit-trx --report-xunit-trx-filename sqlserver-tests.trx
+```
+
 ## GitHub Actions
 
-The `CI` workflow runs on pushes and pull requests targeting `main`. It restores packages with a NuGet cache, builds the solution in Release, runs both test projects with the MTP TRX reporter, and uploads TRX results. A second job builds the Docker image without pushing it. The workflow uses read-only repository permissions and does not deploy.
+The `CI` workflow runs on pushes and pull requests targeting `main`. It starts a SQL Server service, restores packages with a NuGet cache, builds the solution in Release, runs the API, Application, and SQL Server test projects with the MTP TRX reporter, and uploads TRX results. A second job builds the Docker image without pushing it. The workflow uses read-only repository permissions and does not deploy.
 
 [![CI](https://github.com/AbdelrahmanYehiaGharib23/HospitalCare/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AbdelrahmanYehiaGharib23/HospitalCare/actions/workflows/ci.yml)

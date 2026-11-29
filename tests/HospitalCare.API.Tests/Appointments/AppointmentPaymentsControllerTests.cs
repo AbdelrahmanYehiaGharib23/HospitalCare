@@ -13,6 +13,7 @@ using HospitalCare.Application.Features.Payments.DTOs;
 using HospitalCare.Domain.Entities;
 using HospitalCare.Domain.Enums;
 using HospitalCare.Infrastructure.Persistence.DbInitializer;
+using HospitalCare.Infrastructure.Payments;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -428,7 +429,7 @@ public sealed class AppointmentPaymentsControllerTests
     }
 
     [Fact]
-    public async Task RefundPending_DuplicateWebhookAndCancellation_DoNotRetryProviderRefund()
+    public async Task RefundPending_DuplicateCancellationRetriesAndCompletesRefund()
     {
         using var factory = new HospitalCareApiFactory();
         using var client = factory.CreateClient();
@@ -501,7 +502,75 @@ public sealed class AppointmentPaymentsControllerTests
         var cancelledAppointment = await duplicateCancelResponse.Content
             .ReadFromJsonAsync<CancelledAppointmentDto>(cancellationToken);
         Assert.NotNull(cancelledAppointment);
-        Assert.Equal(PaymentStatus.RefundPending, cancelledAppointment.PaymentStatus);
+        Assert.Equal(PaymentStatus.Refunded, cancelledAppointment.PaymentStatus);
+    }
+
+    [Fact]
+    public async Task RefundRecovery_RetriesFailedRefundAndMarksItCompleteAfterProviderConfirms()
+    {
+        var timeProvider = new MutableTimeProvider(
+            new DateTimeOffset(2026, 11, 29, 12, 0, 0, TimeSpan.Zero));
+        var paymentGateway = new FailsOncePaymentGateway();
+        using var factory = new HospitalCareApiFactory(
+            timeProvider,
+            paymentGateway);
+        using var client = factory.CreateClient();
+        const string email = "refund-recovery-patient@example.com";
+        await RegisterPatientAsync(client, email);
+        var booking = await SeedBookingDataAsync(factory, email);
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        int paymentTransactionId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var dbContext = scope.ServiceProvider
+                .GetRequiredService<ApplicationDbContext>();
+            var payment = new PaymentTransaction
+            {
+                PatientId = booking.PatientId,
+                DoctorId = booking.DoctorId,
+                AppointmentTypeId = booking.AppointmentTypeId,
+                RequestedDate = booking.Date,
+                Amount = 125m,
+                Status = PaymentStatus.RefundPending,
+                GatewayReference = "refund-recovery-payment",
+                ProviderTransactionId = 987654,
+                RefundNextAttemptAt = timeProvider.GetUtcNow().UtcDateTime.AddMinutes(-1),
+                CreatedAt = timeProvider.GetUtcNow().UtcDateTime
+            };
+            dbContext.PaymentTransactions.Add(payment);
+            await dbContext.SaveChangesAsync(cancellationToken);
+            paymentTransactionId = payment.Id;
+        }
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var processor = scope.ServiceProvider
+                .GetRequiredService<IPaymentRefundProcessor>();
+            await processor.ProcessDueAsync(cancellationToken);
+
+            var dbContext = scope.ServiceProvider
+                .GetRequiredService<ApplicationDbContext>();
+            var afterFailure = await dbContext.PaymentTransactions
+                .SingleAsync(
+                    payment => payment.Id == paymentTransactionId,
+                    cancellationToken);
+            Assert.Equal(PaymentStatus.RefundPending, afterFailure.Status);
+            Assert.Equal(1, afterFailure.RefundAttemptCount);
+            Assert.NotNull(afterFailure.RefundNextAttemptAt);
+
+            timeProvider.Advance(TimeSpan.FromMinutes(1));
+            await processor.ProcessDueAsync(cancellationToken);
+
+            var afterRetry = await dbContext.PaymentTransactions
+                .SingleAsync(
+                    payment => payment.Id == paymentTransactionId,
+                    cancellationToken);
+            Assert.Equal(PaymentStatus.Refunded, afterRetry.Status);
+            Assert.Equal(2, afterRetry.RefundAttemptCount);
+            Assert.Null(afterRetry.RefundNextAttemptAt);
+            Assert.Equal(2, paymentGateway.RefundCallCount);
+        }
     }
 
     [Fact]
@@ -628,6 +697,50 @@ public sealed class AppointmentPaymentsControllerTests
                 TestContext.Current.CancellationToken);
         Assert.NotNull(token);
         return token.Token;
+    }
+
+    private sealed class FailsOncePaymentGateway : IPaymentGateway
+    {
+        private int _refundCallCount;
+
+        public int RefundCallCount => _refundCallCount;
+
+        public Task<PaymentCheckoutSession> CreateCheckoutAsync(
+            PaymentCheckoutRequest request,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<PaymentRefundProviderStatus> GetRefundStatusAsync(
+            PaymentRefundRequest request,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(new PaymentRefundProviderStatus(
+                PaymentRefundProviderState.NotRefunded));
+
+        public Task<PaymentRefundSubmissionState> RefundAsync(
+            PaymentRefundRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            var callCount = Interlocked.Increment(ref _refundCallCount);
+            return Task.FromResult(
+                callCount == 1
+                    ? PaymentRefundSubmissionState.Failed
+                    : PaymentRefundSubmissionState.Succeeded);
+        }
+
+        public bool VerifyWebhook(string payload, string signature) =>
+            throw new NotSupportedException();
+
+        public PaymentWebhookEvent? ParseWebhook(string payload) =>
+            throw new NotSupportedException();
+    }
+
+    private sealed class MutableTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        private DateTimeOffset _now = now;
+
+        public override DateTimeOffset GetUtcNow() => _now;
+
+        public void Advance(TimeSpan duration) => _now = _now.Add(duration);
     }
 
     private static Appointment CreateAppointment(

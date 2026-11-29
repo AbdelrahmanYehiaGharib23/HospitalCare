@@ -24,6 +24,14 @@ namespace HospitalCare.Domain.Entities
 
         public long? ProviderTransactionId { get; set; }
 
+        public int RefundAttemptCount { get; set; }
+
+        public DateTime? RefundNextAttemptAt { get; set; }
+
+        public DateTime? RefundLeaseUntil { get; set; }
+
+        public string? RefundLastError { get; set; }
+
         public DateTime CreatedAt { get; set; }
 
         public Patient Patient { get; set; } = null!;

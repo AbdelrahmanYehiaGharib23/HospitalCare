@@ -38,6 +38,7 @@ services:
       PaymentGateway__Fake__CheckoutBaseUrl: ${FAKE_PAYMENT_CHECKOUT_BASE_URL:-https://fake-payment.invalid/checkout/}
       Paymob__BaseUrl: ${PAYMOB_BASE_URL:-https://accept.paymob.com}
       Paymob__SecretKey: ${PAYMOB_SECRET_KEY:-}
+      Paymob__ApiKey: ${PAYMOB_API_KEY:-}
       Paymob__PublicKey: ${PAYMOB_PUBLIC_KEY:-}
       Paymob__HmacSecret: ${PAYMOB_HMAC_SECRET:-}
       Paymob__IntegrationId: ${PAYMOB_INTEGRATION_ID:-0}

@@ -26,6 +26,16 @@ namespace HospitalCare.Infrastructure.Persistence.Configurations
 
             builder.Property(x => x.ProviderTransactionId);
 
+            builder.Property(x => x.RefundAttemptCount)
+                .IsRequired();
+
+            builder.Property(x => x.RefundNextAttemptAt);
+
+            builder.Property(x => x.RefundLeaseUntil);
+
+            builder.Property(x => x.RefundLastError)
+                .HasMaxLength(200);
+
             builder.Property(x => x.CreatedAt)
                 .IsRequired();
 

@@ -193,7 +193,7 @@ Appointment     (1) ── (1) PaymentTransaction
 - `QueuePosition` is assigned as the next value after the highest position for that Doctor and date, including cancelled appointments; a Patient sees their rank among `Queued` and `InProgress` appointments.
 - The configured payment provider is selected through `IPaymentGateway`; Fake remains the default and Paymob uses its documented Intention, transaction callback, and refund APIs.
 - Available-date queries accept an inclusive range of at most 90 calendar days.
-- `RefundPending` records a confirmed payment that requires a refund; Paymob refund requests use the provider transaction ID and amount because its documented refund request has no idempotency field.
+- `RefundPending` records a confirmed payment that requires a refund; a background recovery worker reconciles Paymob transaction status before retrying because the documented refund request has no idempotency field.
 - A Department stays active with `PendingDeactivation` while any Doctor has queued or in-progress Appointments; each Doctor stops accepting bookings while its own queue drains.
 - A Patient is present only after Receptionist check-in. A Doctor or Receptionist calls the next checked-in Patient, starting the five-minute no-show window.
 - If the first missed call has no later queued Patient to swap with, it remains pending and `SkipCount` is unchanged until a next Patient exists.

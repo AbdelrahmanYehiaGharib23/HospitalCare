@@ -18,6 +18,7 @@ public sealed class ConfirmAppointmentPaymentCommandHandler
 
     private readonly IUnitOfWork _unitOfWork;
     private readonly IPaymentGateway _paymentGateway;
+    private readonly IPaymentRefundProcessor _refundProcessor;
     private readonly DoctorCapacityCalculator _capacityCalculator;
     private readonly TimeProvider _timeProvider;
     private readonly TimeZoneInfo _hospitalTimeZone;
@@ -25,12 +26,14 @@ public sealed class ConfirmAppointmentPaymentCommandHandler
     public ConfirmAppointmentPaymentCommandHandler(
         IUnitOfWork unitOfWork,
         IPaymentGateway paymentGateway,
+        IPaymentRefundProcessor refundProcessor,
         DoctorCapacityCalculator capacityCalculator,
         TimeProvider timeProvider,
         TimeZoneInfo hospitalTimeZone)
     {
         _unitOfWork = unitOfWork;
         _paymentGateway = paymentGateway;
+        _refundProcessor = refundProcessor;
         _capacityCalculator = capacityCalculator;
         _timeProvider = timeProvider;
         _hospitalTimeZone = hospitalTimeZone;
@@ -59,13 +62,13 @@ public sealed class ConfirmAppointmentPaymentCommandHandler
             token => ConfirmPaymentAsync(webhookEvent, token),
             cancellationToken);
 
-        if (result.RefundRequest is null)
+        if (!result.RequiresRefund)
         {
             return result.Response;
         }
 
-        await _paymentGateway.RefundAsync(
-            result.RefundRequest,
+        await _refundProcessor.ProcessAsync(
+            result.Response.PaymentTransactionId,
             cancellationToken);
 
         var paymentTransaction = await _unitOfWork.PaymentTransactions
@@ -75,10 +78,7 @@ public sealed class ConfirmAppointmentPaymentCommandHandler
             throw new NotFoundException("Payment transaction was not found.");
         }
 
-        paymentTransaction.Status = PaymentStatus.Refunded;
-        await _unitOfWork.SaveChangesAsync(cancellationToken);
-
-        return result.Response with { Status = PaymentStatus.Refunded };
+        return result.Response with { Status = paymentTransaction.Status };
     }
 
     private async Task<ConfirmationResult> ConfirmPaymentAsync(
@@ -115,7 +115,17 @@ public sealed class ConfirmAppointmentPaymentCommandHandler
 
         if (webhookEvent.IsRefunded)
         {
-            return ConfirmationResult.Completed(
+            if (transaction.Status == PaymentStatus.Refunded)
+            {
+                return ConfirmationResult.Completed(
+                    CreateResponse(transaction, appointment));
+            }
+
+            transaction.Status = PaymentStatus.RefundPending;
+            transaction.RefundNextAttemptAt = null;
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+            return ConfirmationResult.RefundRequired(
                 CreateResponse(transaction, appointment));
         }
 
@@ -155,10 +165,10 @@ public sealed class ConfirmAppointmentPaymentCommandHandler
 
         if (transaction.Status == PaymentStatus.Succeeded)
         {
+            transaction.Status = PaymentStatus.RefundPending;
             await _unitOfWork.SaveChangesAsync(cancellationToken);
-            return ConfirmationResult.RequiresRefund(
-                CreateResponse(transaction, appointment),
-                CreateRefundRequest(transaction));
+            return ConfirmationResult.RefundRequired(
+                CreateResponse(transaction, appointment));
         }
 
         if (webhookEvent.Status == PaymentWebhookStatus.Failed)
@@ -175,9 +185,8 @@ public sealed class ConfirmAppointmentPaymentCommandHandler
             transaction.Status = PaymentStatus.RefundPending;
             await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-            return ConfirmationResult.RequiresRefund(
-                CreateResponse(transaction, null),
-                CreateRefundRequest(transaction));
+            return ConfirmationResult.RefundRequired(
+                CreateResponse(transaction, null));
         }
 
         transaction.Status = PaymentStatus.Succeeded;
@@ -322,27 +331,14 @@ public sealed class ConfirmAppointmentPaymentCommandHandler
             appointment?.QueuePosition);
     }
 
-    private static PaymentRefundRequest CreateRefundRequest(
-        PaymentTransaction transaction)
-    {
-        return new PaymentRefundRequest(
-            transaction.Id,
-            transaction.GatewayReference!,
-            transaction.Amount,
-            Currency,
-            transaction.ProviderTransactionId);
-    }
-
     private sealed record ConfirmationResult(
         PaymentWebhookResultDto Response,
-        PaymentRefundRequest? RefundRequest)
+        bool RequiresRefund)
     {
         public static ConfirmationResult Completed(
-            PaymentWebhookResultDto response) => new(response, null);
+            PaymentWebhookResultDto response) => new(response, false);
 
-        public static ConfirmationResult RequiresRefund(
-            PaymentWebhookResultDto response,
-            PaymentRefundRequest refundRequest) =>
-            new(response, refundRequest);
+        public static ConfirmationResult RefundRequired(
+            PaymentWebhookResultDto response) => new(response, true);
     }
 }

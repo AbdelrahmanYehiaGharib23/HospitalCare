@@ -299,6 +299,19 @@ namespace HospitalCare.Infrastructure.Persistence.Migrations
                     b.Property<long?>("ProviderTransactionId")
                         .HasColumnType("bigint");
 
+                    b.Property<int>("RefundAttemptCount")
+                        .HasColumnType("int");
+
+                    b.Property<string>("RefundLastError")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<DateTime?>("RefundLeaseUntil")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime?>("RefundNextAttemptAt")
+                        .HasColumnType("datetime2");
+
                     b.Property<DateOnly>("RequestedDate")
                         .HasColumnType("date");
 

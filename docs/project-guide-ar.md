@@ -272,11 +272,11 @@ sequenceDiagram
 `IPaymentGateway` هو الحد الفاصل بين حالات الاستخدام ومزود الدفع.
 
 - **Fake:** هو الاختيار الافتراضي في `appsettings.json`. لا يتصل بخدمة مالية؛ يرجع رابطًا غير حقيقي ويقبل webhook داخليًا موقّعًا بـ HMAC-SHA256. Refund فيه لا ينفذ اتصالًا خارجيًا. يستخدم لتجربة بقية مسار الحجز.
-- **Paymob:** ينشئ Intention عبر API، يعيد رابط Unified Checkout، ويتحقق من توقيع transaction callback ويرسل طلب refund. يحتاج مفاتيح Test أو Live وIntegration ID وإعدادات Paymob.
+- **Paymob:** ينشئ Intention عبر API، يعيد رابط Unified Checkout، ويتحقق من توقيع transaction callback ويرسل طلب refund ويتحقق من حالة المعاملة عند المصالحة. يحتاج مفاتيح Test أو Live وIntegration ID وإعدادات Paymob، بما فيها API Key لاستعلام المعاملات.
 
 الـ Fake webhook يستخدم جسم JSON الخام كما وصل، وترويسة `X-Payment-Signature` التي تحتوي توقيع HMAC بالـ hex. لا تعدّل مسافات أو ترتيب الجسم عند حساب التوقيع في الاختبار؛ التوقيع مرتبط بالنص الدقيق.
 
-لا يضمن `RefundPending` أن الاسترداد اكتمل لدى المزود؛ فهو سجل لمبلغ ينتظر تأكيد الاسترداد. لا يعيد النظام إرسال refund تلقائيًا عند webhook مكرر، لأن endpoint Paymob الموثق لا يوفر مفتاح idempotency. يجب مراجعة حالة العملية لدى Paymob قبل إعادة المحاولة يدويًا.
+`RefundPending` يعني أن الاسترداد ينتظر التأكيد أو إعادة المعالجة. خدمة خلفية تفحص العمليات المستحقة كل 30 ثانية، وتستخدم API استعلام المعاملات لدى Paymob قبل أي إعادة إرسال. تسجل المحاولات وموعد المحاولة التالية وآخر نتيجة، وتزيد الفاصل بين المحاولات تدريجيًا حتى 6 ساعات. إذا كان المبلغ مستردًا جزئيًا، يرسل النظام المبلغ المتبقي فقط. يحفظ callback الموقّع تأكيد الاسترداد فور وصوله.
 
 ### 9.7 قائمة الانتظار والحضور والغياب
 
@@ -424,6 +424,7 @@ dotnet user-secrets set "PaymentGateway:Fake:WebhookSecret" "REPLACE_WITH_A_RAND
 ```powershell
 dotnet user-secrets set "PaymentGateway:Provider" "Paymob" --project HospitalCare.API
 dotnet user-secrets set "Paymob:SecretKey" "PAYMOB_SECRET_KEY" --project HospitalCare.API
+dotnet user-secrets set "Paymob:ApiKey" "PAYMOB_API_KEY" --project HospitalCare.API
 dotnet user-secrets set "Paymob:PublicKey" "PAYMOB_PUBLIC_KEY" --project HospitalCare.API
 dotnet user-secrets set "Paymob:HmacSecret" "PAYMOB_HMAC_SECRET" --project HospitalCare.API
 dotnet user-secrets set "Paymob:IntegrationId" "PAYMOB_INTEGRATION_ID" --project HospitalCare.API
@@ -511,7 +512,7 @@ finally {
 
 وتختبر مجموعة API أجزاء متكاملة من التطبيق، مثل التسجيل والدخول، الصلاحيات، استعلامات الطبيب والجدول والطابور، الحجز، callbacks، ومعالجة أخطاء API. تستخدم قاعدة SQLite مؤقتة بدل SQL Server.
 
-اختبارات SQLite تثبت سلوك التطبيق داخل بيئة الاختبار، لكنها لا تثبت إعداد خادم SQL Server الفعلي أو إكمال دفع واسترداد حقيقيين لدى Paymob.
+اختبارات SQLite تثبت سلوك التطبيق داخل بيئة الاختبار. مشروع `HospitalCare.SqlServer.Tests` يطبق migrations على SQL Server حقيقي ويقرأ مستوى عزل معاملة `UnitOfWork`؛ شغله مع `SQLSERVER_TEST_CONNECTION_STRING` مضبوطًا، أو اعتمد على مهمة CI التي تشغل SQL Server مؤقتًا. هذه الاختبارات لا تنفذ دفعًا أو استردادًا حقيقيًا لدى Paymob.
 
 ## 16. الأخطاء والسجلات
 
